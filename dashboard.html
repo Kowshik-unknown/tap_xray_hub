@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Laptop Mission Control • Tap-to-X-Ray</title>
+<style>
+  :root {
+    --bg: #060a10;
+    --panel: #0d1522;
+    --border: #1c2b42;
+    --cyan: #00e5ff;
+    --amber: #ffab00;
+    --green: #00e676;
+    --red: #ff5252;
+    --text: #e2e8f0;
+    --muted: #7c90b0;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    font-family: system-ui, -apple-system, monospace;
+  }
+
+  body {
+    display: flex;
+    max-width: 1200px;
+    flex-direction: column;
+    gap: 16px;
+    margin: 0 auto;
+    padding: 20px;
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 20px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+
+  header h1 {
+    color: var(--cyan);
+    font-size: 18px;
+    letter-spacing: 1px;
+  }
+
+  .pill {
+    padding: 5px 12px;
+    border: 1px solid #4d1f27;
+    border-radius: 99px;
+    background: #261216;
+    color: var(--red);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .pill.online {
+    border-color: #1c543b;
+    background: #0e291d;
+    color: var(--green);
+  }
+
+  .top-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.3fr;
+    gap: 16px;
+  }
+
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+
+  .label {
+    color: var(--muted);
+    font-size: 11px;
+    letter-spacing: 0.8px;
+  }
+
+  .target-big {
+    color: var(--cyan);
+    font-size: 28px;
+    font-weight: 800;
+  }
+
+  .fill-big {
+    color: var(--green);
+    font-size: 36px;
+    font-weight: 800;
+  }
+
+  .bar-bg {
+    width: 100%;
+    height: 16px;
+    overflow: hidden;
+    border-radius: 8px;
+    background: #142033;
+  }
+
+  .bar-fill {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, var(--cyan), var(--green));
+    transition: width 0.3s ease;
+  }
+
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+
+  .m-box {
+    padding: 10px;
+    border: 1px solid #162338;
+    border-radius: 8px;
+    background: #080e17;
+  }
+
+  .m-box span {
+    display: block;
+    color: var(--muted);
+    font-size: 11px;
+  }
+
+  .m-box strong {
+    color: var(--amber);
+    font-size: 18px;
+  }
+
+  .actions {
+    display: flex;
+    gap: 10px;
+  }
+
+  button {
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #111d2e;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  button:hover {
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+
+  .charts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+
+  canvas {
+    width: 100%;
+    height: 180px;
+    border: 1px solid #152133;
+    border-radius: 8px;
+    background: #05080d;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+
+  th,
+  td {
+    padding: 10px;
+    border-bottom: 1px solid #162338;
+    text-align: left;
+  }
+
+  th {
+    color: var(--muted);
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>TAP-TO-X-RAY // LAPTOP MISSION CONTROL</h1>
+  <span class="pill" id="phoneStatus">PHONE SENSOR: OFFLINE</span>
+</header>
+
+<div class="top-grid">
+  <div class="card">
+    <span class="label">LIVE PHONE CAMERA LOCK</span>
+    <div class="target-big" id="liveTarget">WAITING FOR PHONE...</div>
+    <div style="font-size: 13px; color: var(--muted)" id="liveConf">
+      Confidence: --%
+    </div>
+    <div class="actions">
+      <button onclick="sendCmd('calibrate')">REMOTE CALIBRATE (0%)</button>
+      <button onclick="sendCmd('trigger')">REMOTE TRIGGER TAP</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div
+      style="
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+      "
+    >
+      <span class="label">MULTIMODAL INTERNAL FILL / DENSITY</span>
+      <span class="fill-big" id="fillReadout">-- %</span>
+    </div>
+    <div class="bar-bg">
+      <div class="bar-fill" id="fillBar"></div>
+    </div>
+    <div class="metrics">
+      <div class="m-box">
+        <span>PEAK RESONANCE</span>
+        <strong id="peakVal">-- Hz</strong>
+      </div>
+      <div class="m-box">
+        <span>SPECTRAL CENTROID</span>
+        <strong id="centVal">-- Hz</strong>
+      </div>
+      <div class="m-box">
+        <span>DECAY SLOPE</span>
+        <strong id="slopeVal">-- dB/ms</strong>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="charts">
+  <div class="card">
+    <span class="label">LIVE FFT RESONANT SPECTRUM (80Hz – 4.5kHz)</span>
+    <canvas id="fftChart" width="520" height="200"></canvas>
+  </div>
+  <div class="card">
+    <span class="label">HILBERT IMPULSE DECAY CURVE (dB vs ms)</span>
+    <canvas id="decayChart" width="520" height="200"></canvas>
+  </div>
+</div>
+
+<div class="card">
+  <span class="label">RECEIVED KNUCKLE-TAP TELEMETRY LOG</span>
+  <table>
+    <thead>
+      <tr>
+        <th>TIME</th>
+        <th>DETECTED OBJECT</th>
+        <th>ESTIMATED FILL / DENSITY</th>
+        <th>PEAK FREQ</th>
+        <th>CENTROID</th>
+        <th>DECAY SLOPE</th>
+      </tr>
+    </thead>
+    <tbody id="logBody"></tbody>
+  </table>
+</div>
+
+<script>
+const phoneStatus = document.getElementById("phoneStatus");
+let ws = null;
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws/dashboard`);
+  ws.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    if (data.type === "phone_status") {
+      phoneStatus.textContent = data.connected
+        ? "PHONE SENSOR: LIVE STREAMING"
+        : "PHONE SENSOR: OFFLINE";
+      phoneStatus.classList.toggle("online", data.connected);
+    } else if (data.type === "vision") {
+      document.getElementById("liveTarget").textContent = data.target;
+      document.getElementById("liveConf").textContent = data.wallMode
+        ? "Mode: Manual Wall / Panel Reticle"
+        : `Object Lock Confidence: ${data.confidence}%`;
+    } else if (data.type === "tap") {
+      const fillLabel = data.wallMode
+        ? data.fillPct > 55
+          ? `SOLID STUD (${data.fillPct}%)`
+          : `HOLLOW CAVITY (${data.fillPct}%)`
+        : `${data.fillPct} % FULL`;
+
+      document.getElementById("fillReadout").textContent = fillLabel;
+      document.getElementById("fillBar").style.width = `${data.fillPct}%`;
+      document.getElementById("peakVal").textContent = `${data.peakFreq} Hz`;
+      document.getElementById("centVal").textContent = `${data.centroid} Hz`;
+      document.getElementById("slopeVal").textContent = `${data.slope} dB/ms`;
+
+      drawLine(
+        "fftChart",
+        data.fft,
+        "#ffab00",
+        0,
+        Math.max(...data.fft, 1)
+      );
+      drawLine("decayChart", data.decay, "#00e5ff", -55, 2);
+
+      const row = document.createElement("tr");
+      row.innerHTML = [
+        `<td>${new Date().toLocaleTimeString()}</td>`,
+        `<td><strong>${data.target}</strong></td>`,
+        `<td style="color:#00e676;font-weight:700;">${fillLabel}</td>`,
+        `<td>${data.peakFreq} Hz</td>`,
+        `<td>${data.centroid} Hz</td>`,
+        `<td>${data.slope} dB/ms</td>`,
+      ].join("");
+      document.getElementById("logBody").prepend(row);
+    }
+  };
+  ws.onclose = () => setTimeout(connect, 1500);
+}
+connect();
+
+function sendCmd(cmd) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ cmd }));
+  }
+}
+
+function drawLine(id, arr, color, minY, maxY) {
+  const c = document.getElementById(id);
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  if (!arr || arr.length < 2) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  for (let i = 0; i < arr.length; i++) {
+    const x = (i / (arr.length - 1)) * c.width;
+    const norm = Math.min(
+      1,
+      Math.max(0, (arr[i] - minY) / (maxY - minY || 1))
+    );
+    const y = c.height - norm * (c.height - 16) - 8;
+    if (i === 0) {
+      ctx.moveTo(x, y);
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+  ctx.stroke();
+}
+</script>
+</body>
+</html>

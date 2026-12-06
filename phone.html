@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<title>Phone Sensor Node • Tap-to-X-Ray</title>
+<style>
+  :root { --bg:#070b12; --panel:#0f1724; --border:#1e2d45; --cyan:#00e5ff; --amber:#ffab00; --green:#00e676; --text:#e2e8f0; }
+  * { box-sizing:border-box; margin:0; padding:0; font-family:system-ui,monospace; }
+  body { background:var(--bg); color:var(--text); padding:10px; display:flex; flex-direction:column; gap:10px; }
+  header { display:flex; justify-content:space-between; align-items:center; background:var(--panel); padding:10px 12px; border:1px solid var(--border); border-radius:8px; }
+  h1 { font-size:13px; color:var(--cyan); }
+  .pill { font-size:11px; padding:3px 8px; border-radius:99px; background:#152238; color:var(--amber); }
+  .pill.ok { color:var(--green); }
+  .viewport { position:relative; width:100%; aspect-ratio:4/3; background:#000; border-radius:10px; overflow:hidden; border:1px solid var(--border); }
+  video, canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .hud { position:absolute; top:8px; left:8px; background:rgba(7,11,18,0.82); padding:5px 8px; border-radius:6px; font-size:11px; border:1px solid var(--border); }
+  .flash { position:absolute; inset:0; border:4px solid var(--cyan); opacity:0; pointer-events:none; transition:opacity 0.15s; }
+  .flash.on { opacity:1; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--border); padding:12px 8px; border-radius:8px; font-size:12px; font-weight:700; }
+  button.primary { background:#003b4d; border-color:var(--cyan); color:var(--cyan); }
+  button.active { background:#2b2100; border-color:var(--amber); color:var(--amber); }
+  .row { background:var(--panel); padding:10px; border-radius:8px; border:1px solid var(--border); display:flex; flex-direction:column; gap:8px; font-size:12px; }
+  .slider-line { display:flex; align-items:center; gap:10px; }
+  input[type="range"] { flex:1; accent-color:var(--cyan); }
+  .mic-track { width:100%; height:8px; background:#152238; border-radius:4px; overflow:hidden; }
+  .mic-fill { height:100%; width:0%; background:var(--green); transition:width 0.05s linear; }
+  .status-box { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:12px; text-align:center; font-size:13px; color:var(--green); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>PHONE SENSOR NODE</h1>
+  <span class="pill" id="wsBadge">LAPTOP: CONNECTING...</span>
+</header>
+
+<div class="viewport">
+  <video id="cam" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+  <div class="hud" id="targetHud">TAP "1. START SENSORS" BELOW</div>
+  <div class="flash" id="tapFlash"></div>
+</div>
+
+<div class="grid">
+  <button class="primary" id="startBtn">1. START SENSORS</button>
+  <button id="wallBtn">MODE: AUTO OBJECT</button>
+  <button id="calibBtn">CALIBRATE EMPTY (0%)</button>
+  <button id="trigBtn">MANUAL TAP</button>
+</div>
+
+<div class="row">
+  <div class="slider-line">
+    <span>TAP THRESHOLD</span>
+    <input type="range" id="threshSlider" min="0.03" max="0.45" step="0.01" value="0.12" />
+    <span id="threshVal">0.12</span>
+  </div>
+  <div class="mic-track"><div class="mic-fill" id="micFill"></div></div>
+</div>
+
+<div class="status-box" id="lastSent">Waiting for sensors & knuckle tap...</div>
+
+<script>
+const video = document.getElementById("cam");
+const overlay = document.getElementById("overlay");
+const octx = overlay.getContext("2d");
+const wsBadge = document.getElementById("wsBadge");
+const targetHud = document.getElementById("targetHud");
+const tapFlash = document.getElementById("tapFlash");
+const lastSent = document.getElementById("lastSent");
+const micFill = document.getElementById("micFill");
+
+let ws = null;
+let detector = null;
+let wallMode = false;
+let lockedLabel = "NONE";
+let lockedConf = 0;
+let baseline = null;
+let latestFeatures = null;
+let tapThreshold = 0.12;
+let cooldownUntil = 0;
+let triggerFn = null;
+
+function connectWS() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/ws/phone`);
+  ws.onopen = () => {
+    wsBadge.textContent = "LAPTOP: CONNECTED";
+    wsBadge.classList.add("ok");
+  };
+  ws.onclose = () => {
+    wsBadge.textContent = "LAPTOP: RECONNECTING...";
+    wsBadge.classList.remove("ok");
+    setTimeout(connectWS, 1500);
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.cmd === "trigger" && triggerFn) triggerFn();
+    if (msg.cmd === "calibrate") calibrateNow();
+  };
+}
+connectWS();
+
+function sendToLaptop(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+function calibrateNow() {
+  if (!latestFeatures) {
+    lastSent.textContent = "Tap the empty object once first, then press Calibrate!";
+    return;
+  }
+  baseline = { ...latestFeatures };
+  document.getElementById("calibBtn").textContent = `BASE: ${Math.round(baseline.centroid)}Hz`;
+  lastSent.textContent = "Calibrated 0% empty baseline! Now add contents & tap again.";
+  sendToLaptop({ type: "calibrated", centroid: Math.round(baseline.centroid), target: lockedLabel });
+}
+
+document.getElementById("calibBtn").onclick = calibrateNow;
+document.getElementById("wallBtn").onclick = (e) => {
+  wallMode = !wallMode;
+  e.target.classList.toggle("active", wallMode);
+  e.target.textContent = wallMode ? "MODE: WALL / PANEL" : "MODE: AUTO OBJECT";
+};
+
+const slider = document.getElementById("threshSlider");
+slider.oninput = () => {
+  tapThreshold = parseFloat(slider.value);
+  document.getElementById("threshVal").textContent = tapThreshold.toFixed(2);
+};
+
+async function initVision() {
+  targetHud.textContent = "LOADING AI MODEL...";
+  try {
+    const { FilesetResolver, ObjectDetector } = await import(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm/vision_bundle.mjs"
+    );
+    const vision = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+    );
+    detector = await ObjectDetector.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
+        delegate: "GPU"
+      },
+      scoreThreshold: 0.35,
+      runningMode: "VIDEO"
+    });
+  } catch (e) {
+    wallMode = true;
+    document.getElementById("wallBtn").classList.add("active");
+    document.getElementById("wallBtn").textContent = "MODE: WALL / PANEL";
+  }
+}
+
+let lastVideoTime = -1;
+let lastVisionPush = 0;
+
+function visionLoop() {
+  if (video.readyState >= 2) {
+    if (overlay.width !== video.videoWidth) {
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+    }
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+    const cx = overlay.width / 2, cy = overlay.height / 2;
+
+    if (wallMode) {
+      lockedLabel = "WALL / PANEL";
+      lockedConf = 100;
+      targetHud.textContent = "LOCKED: WALL / PANEL";
+      octx.strokeStyle = "#ffab00";
+      octx.lineWidth = 3;
+      octx.strokeRect(cx - 75, cy - 75, 150, 150);
+    } else if (detector && video.currentTime !== lastVideoTime) {
+      lastVideoTime = video.currentTime;
+      const res = detector.detectForVideo(video, performance.now());
+      let best = null, bestDist = Infinity;
+      for (const d of res.detections) {
+        const b = d.boundingBox;
+        const dist = Math.hypot(b.originX + b.width / 2 - cx, b.originY + b.height / 2 - cy);
+        if (dist < bestDist) { bestDist = dist; best = d; }
+      }
+      if (best) {
+        const b = best.boundingBox;
+        const cat = best.categories[0];
+        lockedLabel = cat.categoryName.toUpperCase();
+        lockedConf = Math.round(cat.score * 100);
+        targetHud.textContent = `LOCKED: ${lockedLabel} (${lockedConf}%)`;
+        octx.strokeStyle = "#00e5ff";
+        octx.lineWidth = 3;
+        octx.strokeRect(b.originX, b.originY, b.width, b.height);
+      } else {
+        lockedLabel = "SCANNING...";
+        lockedConf = 0;
+        targetHud.textContent = "AIM AT OBJECT OR SWITCH TO WALL MODE";
+      }
+    }
+
+    if (performance.now() - lastVisionPush > 220) {
+      lastVisionPush = performance.now();
+      sendToLaptop({ type: "vision", target: lockedLabel, confidence: lockedConf, wallMode });
+    }
+  }
+  requestAnimationFrame(visionLoop);
+}
+
+async function initAudio(stream) {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume();
+  const fs = ctx.sampleRate;
+  const src = ctx.createMediaStreamSource(stream);
+  const preSamples = Math.floor(0.02 * fs);
+  const totalSamples = Math.floor(0.24 * fs);
+  const ring = new Float32Array(preSamples + 2048);
+  let ringIdx = 0, capturing = false, capCount = 0;
+  const capBuf = new Float32Array(totalSamples);
+
+  const proc = ctx.createScriptProcessor(1024, 1, 1);
+  const muteGain = ctx.createGain();
+  muteGain.gain.value = 0;
+
+  src.connect(proc);
+  proc.connect(muteGain);
+  muteGain.connect(ctx.destination);
+
+  triggerFn = () => {
+    capturing = true;
+    capCount = 0;
+    for (let i = 0; i < preSamples; i++) {
+      capBuf[capCount++] = ring[(ringIdx - preSamples + i + ring.length) % ring.length];
+    }
+  };
+  document.getElementById("trigBtn").onclick = triggerFn;
+
+  proc.onaudioprocess = (e) => {
+    const input = e.inputBuffer.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < input.length; i++) {
+      const s = input[i];
+      ring[ringIdx] = s;
+      ringIdx = (ringIdx + 1) % ring.length;
+      if (Math.abs(s) > peak) peak = Math.abs(s);
+      if (capturing && capCount < totalSamples) {
+        capBuf[capCount++] = s;
+        if (capCount >= totalSamples) {
+          capturing = false;
+          cooldownUntil = performance.now() + 650;
+          processTap(capBuf.slice(), fs);
+        }
+      }
+    }
+    micFill.style.width = `${Math.min(100, Math.round((peak / 0.4) * 100))}%`;
+    if (!capturing && performance.now() > cooldownUntil && peak > tapThreshold) {
+      triggerFn();
+    }
+  };
+}
+
+function processTap(clip, fs) {
+  tapFlash.classList.add("on");
+  setTimeout(() => tapFlash.classList.remove("on"), 160);
+
+  let maxAmp = 1e-6;
+  for (let i = 0; i < clip.length; i++) if (Math.abs(clip[i]) > maxAmp) maxAmp = Math.abs(clip[i]);
+  const N = 4096;
+  const re = new Float32Array(N), im = new Float32Array(N);
+  const winLen = Math.min(clip.length, N);
+  for (let i = 0; i < winLen; i++) {
+    const hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (winLen - 1)));
+    re[i] = (clip[i] / maxAmp) * hann;
+  }
+  for (let i = 1, j = 0; i < N; i++) {
+    let bit = N >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= N; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wRe = Math.cos(ang), wIm = Math.sin(ang);
+    for (let i = 0; i < N; i += len) {
+      let uRe = 1, uIm = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const vRe = re[i + j + len / 2] * uRe - im[i + j + len / 2] * uIm;
+        const vIm = re[i + j + len / 2] * uIm + im[i + j + len / 2] * uRe;
+        re[i + j + len / 2] = re[i + j] - vRe;
+        im[i + j + len / 2] = im[i + j] - vIm;
+        re[i + j] += vRe;
+        im[i + j] += vIm;
+        const nextRe = uRe * wRe - uIm * wIm;
+        uIm = uRe * wIm + uIm * wRe;
+        uRe = nextRe;
+      }
+    }
+  }
+
+  const binHz = fs / N;
+  const minBin = Math.floor(80 / binHz), maxBin = Math.min(N / 2, Math.floor(4500 / binHz));
+  const fftDownsampled = [];
+  let peakMag = 0, peakFreq = 0, num = 0, den = 0;
+  let stepBin = Math.max(1, Math.floor((maxBin - minBin) / 140));
+
+  for (let b = minBin; b <= maxBin; b++) {
+    const m = Math.hypot(re[b], im[b]);
+    const f = b * binHz;
+    if ((b - minBin) % stepBin === 0) fftDownsampled.push(Number(m.toFixed(2)));
+    if (m > peakMag) { peakMag = m; peakFreq = f; }
+    num += f * m;
+    den += m;
+  }
+  const centroid = num / (den + 1e-9);
+
+  const step = Math.floor(0.005 * fs);
+  const env = [];
+  let peakIdx = 0, peakRms = 1e-6;
+  for (let i = 0; i + step < clip.length; i += step) {
+    let sumSq = 0;
+    for (let j = 0; j < step; j++) sumSq += clip[i + j] * clip[i + j];
+    const rms = Math.sqrt(sumSq / step) / maxAmp;
+    if (rms > peakRms) { peakRms = rms; peakIdx = env.length; }
+    env.push(rms);
+  }
+  const decay = env.slice(peakIdx).map(v => Number(Math.max(-55, 20 * Math.log10(v / peakRms + 1e-5)).toFixed(1)));
+  const slope = decay.length > 2 ? (decay[Math.min(24, decay.length - 1)] - decay[0]) / (Math.min(24, decay.length - 1) * 5) : -0.3;
+
+  latestFeatures = { peakFreq, centroid, slope };
+
+  let fillPct = 0;
+  if (baseline) {
+    const fDrop = Math.max(0, (baseline.centroid - centroid) / Math.max(250, baseline.centroid * 0.45));
+    const dShift = Math.max(0, (baseline.slope - slope) / 0.35);
+    fillPct = Math.min(100, Math.round((0.6 * fDrop + 0.4 * dShift) * 100));
+  } else {
+    const dampScore = Math.min(1, Math.max(0, (-slope - 0.15) / 0.45));
+    const massScore = Math.min(1, Math.max(0, (1600 - centroid) / 1100));
+    fillPct = Math.round((0.55 * dampScore + 0.45 * massScore) * 100);
+  }
+
+  lastSent.textContent = `SENT -> ${lockedLabel}: ${fillPct}% | ${Math.round(peakFreq)}Hz`;
+  sendToLaptop({
+    type: "tap",
+    target: lockedLabel,
+    wallMode,
+    fillPct,
+    peakFreq: Math.round(peakFreq),
+    centroid: Math.round(centroid),
+    slope: Number(slope.toFixed(3)),
+    fft: fftDownsampled,
+    decay
+  });
+}
+
+document.getElementById("startBtn").onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    video.srcObject = stream;
+    visionLoop();
+    await initAudio(stream);
+    lastSent.textContent = "Mic + Camera active! Tap an object with your knuckle.";
+    await initVision();
+  } catch (err) {
+    alert("Sensor error: " + err.name + " - " + err.message);
+  }
+};
+</script>
+</body>
+</html>
