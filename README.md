@@ -9,8 +9,11 @@ Install Python 3.10 or later, then install the dependencies and start the
 server:
 
 ```bash
-python -m pip install fastapi uvicorn
+
 python server.py
+
+#run this if you terminal shows error
+python -m pip install fastapi uvicorn
 ```
 
 Open `http://localhost:8000/dashboard` on the laptop. Open
